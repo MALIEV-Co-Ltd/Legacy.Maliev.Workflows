@@ -34,7 +34,7 @@ This standard uses public GitHub Actions and existing MALIEV infrastructure. It 
 
 The repository will expose these immutable, SHA-pinned interfaces:
 
-- `.github/workflows/dotnet-validate.yml`: reusable .NET 10 validation for self-contained services, accepting `solution`, `working-directory`, and `dotnet-version`.
+- `.github/workflows/dotnet-validate.yml`: reusable validation for self-contained services, accepting `solution`, `working-directory`, and `dotnet-version`. The SDK defaults to `10.0.x`; callers can select .NET 11 with `11.0.100`.
 - `actions/dotnet-validate/action.yml`: composite validation for callers that first check out service-specific sibling dependencies.
 - `.github/workflows/publish-image.yml`: trusted image build, scan, and publication through Workload Identity Federation, returning an immutable `sha256` digest.
 - `actions/gitops-handoff/action.yml`: secretless composite handoff of one validated image digest to a pull request in `MALIEV-Co-Ltd/maliev-gitops`.
