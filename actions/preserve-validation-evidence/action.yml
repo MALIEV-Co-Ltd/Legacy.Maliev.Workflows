@@ -4,6 +4,10 @@ inputs:
   results-directory:
     description: Relative caller results directory containing actual coverage XML and optional TRX.
     required: true
+  target-framework:
+    description: Release framework to retain. Use net10.0 or net11.0.
+    required: false
+    default: net10.0
   production-projects:
     description: Newline-separated reviewed production project names under the caller repository namespace.
     required: true
@@ -14,6 +18,7 @@ runs:
       id: prepare
       shell: bash
       env:
+        EVIDENCE_TARGET_FRAMEWORK: ${{ inputs.target-framework }}
         RESULTS_DIRECTORY: ${{ inputs.results-directory }}
         PRODUCTION_PROJECTS: ${{ inputs.production-projects }}
       run: python3 "$GITHUB_ACTION_PATH/../../scripts/preserve_validation_evidence.py"

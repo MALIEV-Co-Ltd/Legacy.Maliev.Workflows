@@ -1,7 +1,13 @@
 # Final caller evidence retention
 
-Source-candidate metadata accepts the exact net10.0 SDK basename
-`.NETCoreApp,Version=v10.0.AssemblyAttributes.cs` under an `obj` component.
+The optional `target-framework` input defaults to `net10.0`. Set it to
+`net11.0` for a .NET 11 caller. The action checks the selected Release
+directory for each DLL and PDB. Files from another target cannot complete
+a missing pair. Use a clean workspace for the selected framework.
+
+Source metadata under an `obj` component accepts the matching SDK basename
+`.NETCoreApp,Version=v10.0.AssemblyAttributes.cs` or
+`.NETCoreApp,Version=v11.0.AssemblyAttributes.cs` for that framework.
 This narrow exception does not allow punctuation in inputs or retained payload
 paths, copy source text, bypass symlink checks, or certify compiled membership.
 
@@ -16,6 +22,7 @@ Workflows commit; only the assigned caller CI owner changes that reference.
   uses: MALIEV-Co-Ltd/Legacy.Maliev.Workflows/actions/preserve-validation-evidence@REVIEWED_FULL_COMMIT
   with:
     results-directory: TestResults
+    target-framework: net11.0
     production-projects: |
       Legacy.Maliev.Intranet.Bff
       Legacy.Maliev.Intranet.Server
@@ -23,7 +30,7 @@ Workflows commit; only the assigned caller CI owner changes that reference.
 ```
 
 The producer retains actual Cobertura bytes, original `coverage.runsettings`,
-existing Release/net10.0 production DLL/PDB bytes and a relative-path/hash source
+existing `bin/Release/<target-framework>` production DLL/PDB bytes and a relative-path/hash source
 candidate inventory. It never copies source text, a whole checkout, private Git,
 application settings, environment dumps, arbitrary logs or test assemblies.
 TRX is retained only when it exists. Inputs with neither roster section retain

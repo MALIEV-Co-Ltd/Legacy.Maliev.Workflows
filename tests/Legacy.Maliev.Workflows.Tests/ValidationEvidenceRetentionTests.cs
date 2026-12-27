@@ -14,17 +14,21 @@ public sealed class ValidationEvidenceRetentionTests
         yaml.Load(new StringReader(File.ReadAllText(path)));
         var root = Assert.IsType<YamlMappingNode>(yaml.Documents.Single().RootNode);
         var inputs = Assert.IsType<YamlMappingNode>(root.Children[new YamlScalarNode("inputs")]);
-        Assert.Equal(new[] { "production-projects", "results-directory" }, inputs.Children.Keys.Select(key => ((YamlScalarNode)key).Value).Order());
-        foreach (var value in inputs.Children.Values)
+        Assert.Equal(new[] { "production-projects", "results-directory", "target-framework" }, inputs.Children.Keys.Select(key => ((YamlScalarNode)key).Value).Order());
+        foreach (var name in new[] { "production-projects", "results-directory" })
         {
-            Assert.Equal("true", ((YamlScalarNode)((YamlMappingNode)value).Children[new YamlScalarNode("required")]).Value);
+            Assert.Equal("true", inputs[name]["required"].ToString());
         }
+
+        Assert.Equal("false", inputs["target-framework"]["required"].ToString());
+        Assert.Equal("net10.0", inputs["target-framework"]["default"].ToString());
 
         var runs = Assert.IsType<YamlMappingNode>(root.Children[new YamlScalarNode("runs")]);
         Assert.Equal("composite", ((YamlScalarNode)runs.Children[new YamlScalarNode("using")]).Value);
         var steps = Assert.IsType<YamlSequenceNode>(runs.Children[new YamlScalarNode("steps")]);
         Assert.Equal(2, steps.Children.Count);
         var prepare = Assert.IsType<YamlMappingNode>(steps.Children[0]);
+        Assert.Equal("${{ inputs.target-framework }}", prepare["env"]["EVIDENCE_TARGET_FRAMEWORK"].ToString());
         Assert.False(prepare.Children.ContainsKey(new YamlScalarNode("continue-on-error")));
         var upload = Assert.IsType<YamlMappingNode>(steps.Children[1]);
         Assert.Equal("always() && steps.prepare.outputs.artifact-path != ''", ((YamlScalarNode)upload.Children[new YamlScalarNode("if")]).Value);
@@ -36,7 +40,7 @@ public sealed class ValidationEvidenceRetentionTests
     }
 
     [Theory]
-    [InlineData("test_preserve_validation_evidence.py", 15)]
+    [InlineData("test_preserve_validation_evidence.py", 19)]
     [InlineData("test_trx_roster_identity.py", 17)]
     public async Task ActualEvidenceProducer_EnforcesPathsPrivacyAvailabilityAndByteRetention(string controls, int expectedTests)
     {
