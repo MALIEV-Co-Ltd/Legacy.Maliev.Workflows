@@ -12,6 +12,10 @@ import xml.etree.ElementTree as ET
 MAX_FILE = 32 * 1024 * 1024
 MAX_TOTAL = 128 * 1024 * 1024
 MAX_FILES = 2048
+SDK_ATTRIBUTE_FILES = {
+    'net10.0': '.NETCoreApp,Version=v10.0.AssemblyAttributes.cs',
+    'net11.0': '.NETCoreApp,Version=v11.0.AssemblyAttributes.cs',
+}
 TRX_ROSTER_SCHEMA = 'privacy-safe-test-roster-trx/v2'
 
 
@@ -34,12 +38,12 @@ def relative_name(value):
     return value
 
 
-def relative_source_name(value):
-    # Only source-candidate metadata may use this exact net10.0 SDK basename.
+def relative_source_name(value, target_framework='net10.0'):
+    # Only source metadata may include the selected SDK assembly attribute basename.
     # Inputs and retained payload paths keep the original strict allowlist.
     require(isinstance(value, str) and len(value) <= 256)
     directory, separator, filename = value.rpartition('/')
-    if filename == '.NETCoreApp,Version=v10.0.AssemblyAttributes.cs':
+    if filename == SDK_ATTRIBUTE_FILES[target_framework]:
         require(separator and 'obj' in directory.split('/'))
         relative_name(directory)
         return value
@@ -197,7 +201,9 @@ def source_head(workspace):
     return result.stdout.decode('ascii').strip()
 
 
-def prepare(*, workspace, runner_temp, repository, source_revision, results_directory, production_projects):
+def prepare(*, workspace, runner_temp, repository, source_revision, results_directory, production_projects,
+            target_framework='net10.0'):
+    require(isinstance(target_framework, str) and target_framework in SDK_ATTRIBUTE_FILES)
     workspace = Path(workspace).resolve()
     runner_temp = Path(runner_temp).resolve()
     require(workspace.is_dir() and runner_temp.is_dir() and not runner_temp.is_relative_to(workspace))
@@ -250,7 +256,7 @@ def prepare(*, workspace, runner_temp, repository, source_revision, results_dire
         binaries[project] = {}
         directory = workspace/project
         for extension in ('dll','pdb'):
-            path = directory/'bin/Release/net10.0'/f'{project}.{extension}'
+            path = directory/'bin/Release'/target_framework/f'{project}.{extension}'
             binaries[project][extension] = path.exists()
             if path.exists():
                 data = read_owned(workspace, path)
@@ -258,7 +264,7 @@ def prepare(*, workspace, runner_temp, repository, source_revision, results_dire
                 retain(path.relative_to(workspace).as_posix(), data, digest(data), 'verbatim')
         source_start = len(sources)
         for path in sorted(directory.rglob('*.cs')):
-            name = relative_source_name(path.relative_to(workspace).as_posix())
+            name = relative_source_name(path.relative_to(workspace).as_posix(), target_framework)
             data = read_owned(workspace, path)
             require(len(selected)+len(sources) < MAX_FILES)
             sources.append({'path':name,'sha256':digest(data),'bytes':len(data)})
@@ -284,7 +290,8 @@ def prepare(*, workspace, runner_temp, repository, source_revision, results_dire
 def main():
     stage, complete = prepare(workspace=os.environ['GITHUB_WORKSPACE'], runner_temp=os.environ['RUNNER_TEMP'],
         repository=os.environ['GITHUB_REPOSITORY'], source_revision=os.environ['GITHUB_SHA'],
-        results_directory=os.environ['RESULTS_DIRECTORY'], production_projects=os.environ['PRODUCTION_PROJECTS'].splitlines())
+        results_directory=os.environ['RESULTS_DIRECTORY'], production_projects=os.environ['PRODUCTION_PROJECTS'].splitlines(),
+        target_framework=os.environ.get('EVIDENCE_TARGET_FRAMEWORK', 'net10.0'))
     with open(os.environ['GITHUB_OUTPUT'], 'a', encoding='utf-8') as output:
         output.write('artifact-path='+str(stage)+'\n')
     if not complete:

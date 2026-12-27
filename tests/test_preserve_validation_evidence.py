@@ -161,6 +161,71 @@ class RetentionTests(unittest.TestCase):
         self.write('coverage.runsettings', b'<RunSettings><RunConfiguration><EnvironmentVariables><PRIVATE>private-canary</PRIVATE></EnvironmentVariables></RunConfiguration></RunSettings>')
         with self.assertRaises(evidence.EvidenceFailure): self.prepare()
 
+    def test_cli_net11_retains_selected_pair_and_only_hashes_sdk_source(self):
+        name = self.project + '/obj/Release/net11.0/.NETCoreApp,Version=v11.0.AssemblyAttributes.cs'
+        source = b'// target metadata never copied'
+        self.write(name, source)
+        expected = {}
+        for ext in ('dll', 'pdb'):
+            path = f'{self.project}/bin/Release/net11.0/{self.project}.{ext}'
+            expected[path] = b'target-11-' + ext.encode()
+            self.write(path, expected[path])
+        output = self.stage/'action-output.txt'
+        environment = dict(os.environ, GITHUB_WORKSPACE=str(self.root), RUNNER_TEMP=str(self.stage),
+            GITHUB_REPOSITORY='MALIEV-Co-Ltd/Legacy.Maliev.Intranet', GITHUB_SHA=self.sha,
+            RESULTS_DIRECTORY='TestResults', PRODUCTION_PROJECTS=self.project, GITHUB_OUTPUT=str(output),
+            EVIDENCE_TARGET_FRAMEWORK='net11.0')
+        run = subprocess.run([os.environ.get('PYTHON','python'),'-B',str(ROOT/'scripts/preserve_validation_evidence.py')],
+            env=environment, capture_output=True, text=True, timeout=15)
+        self.assertEqual(0, run.returncode, run.stderr)
+        stage = Path(output.read_text().strip().split('=',1)[1])
+        manifest = json.loads((stage/'availability.json').read_text())
+        self.assertTrue(manifest['complete'])
+        self.assertEqual(set(expected), {r['path'] for r in manifest['files'] if r['path'].endswith(('.pdb', '.dll'))})
+        for path, data in expected.items():
+            self.assertEqual(data, (stage/path).read_bytes())
+            record, = (r for r in manifest['files'] if r['path'] == path)
+            self.assertEqual(evidence.digest(data), record['sha256'])
+        mapping = json.loads((stage/'source-map.json').read_text())
+        self.assertIn({'path':name, 'sha256':evidence.digest(source), 'bytes':len(source)}, mapping['files'])
+        self.assertFalse(mapping['compiledMembershipCertified'])
+        self.assertFalse(any(source in p.read_bytes() for p in stage.rglob('*') if p.is_file()))
+
+    def test_missing_net11_symbols_never_fall_back_to_a_complete_net10_build(self):
+        dll = self.project + '/bin/Release/net11.0/' + self.project + '.dll'
+        self.write(dll, b'only target assembly')
+        stage, complete = self.prepare(target_framework='net11.0')
+        manifest = json.loads((stage/'availability.json').read_text())
+        self.assertFalse(complete)
+        self.assertFalse(manifest['complete'])
+        self.assertFalse(manifest['productionBinaries'][self.project]['pdb'])
+        self.assertEqual(b'only target assembly', (stage/dll).read_bytes())
+        self.assertFalse(any(r['path'].endswith('.pdb') for r in manifest['files']))
+        self.assertFalse((stage/self.project/'bin/Release/net10.0').exists())
+
+    def test_target_must_be_one_exact_supported_framework_before_staging(self):
+        for value in ('', 'net9.0', 'NET11.0', 'net11.0/', '../net11.0', 'net11.0;net10.0', 'net11.0\n', None):
+            with self.subTest(value=value), self.assertRaises(evidence.EvidenceFailure):
+                self.prepare(target_framework=value)
+        self.assertFalse(any(self.stage.glob('validation-evidence-*')))
+
+    def test_net11_sdk_metadata_exception_is_scoped_to_the_selected_framework_and_obj(self):
+        filename = '.NETCoreApp,Version=v11.0.AssemblyAttributes.cs'
+        for directory, value in (('src', filename), ('obj', filename + '.private.cs'),
+                                 ('obj', filename.replace('11.0', '10.0'))):
+            with self.subTest(value=value), self.assertRaises(evidence.EvidenceFailure):
+                evidence.relative_source_name(directory + '/' + value, 'net11.0')
+        with self.assertRaises(evidence.EvidenceFailure):
+            evidence.relative_source_name('obj/' + filename)
+        with self.assertRaises(evidence.EvidenceFailure):
+            evidence.relative_name('obj/' + filename)
+        link = self.root/self.project/'obj/Release/net11.0'/filename
+        link.parent.mkdir(parents=True)
+        link.symlink_to(self.root/self.project/'Program.cs')
+        with self.assertRaises(evidence.EvidenceFailure):
+            self.prepare(target_framework='net11.0')
+        self.assertFalse(any(self.stage.glob('validation-evidence-*')))
+
     def test_actual_sdk_generated_source_filename_retains_hash_and_partial_evidence(self):
         name = self.project + '/obj/Release/net10.0/.NETCoreApp,Version=v10.0.AssemblyAttributes.cs'
         payload = b'// synthetic SDK generated target framework attribute\n'
