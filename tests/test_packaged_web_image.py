@@ -47,15 +47,64 @@ def docker(*arguments):
     return result.stdout.strip()
 
 
-def execute(image, revision=REVISION, repository='MALIEV-Co-Ltd/Legacy.Maliev.Web',
-            dockerfile='Legacy.Maliev.Web/Dockerfile'):
-    environment = dict(os.environ, BUILT_IMAGE=image, EXPECTED_SOURCE_REVISION=revision,
-                       CALLER_REPOSITORY=repository, SOURCE_DOCKERFILE=dockerfile)
-    return subprocess.run([os.environ.get('PYTHON', 'python3'), '-B', '-'], input=gate_script(),
-                          capture_output=True, text=True, env=environment, timeout=120)
-
-
 class WebImageTests(unittest.TestCase):
+    def execute(self, image, *, expected='assets', revision=REVISION,
+                repository='MALIEV-Co-Ltd/Legacy.Maliev.Web', dockerfile='Legacy.Maliev.Web/Dockerfile'):
+        # The producer exclusively creates one receipt per runner attempt. Give each
+        # fixture call its own directory, independent of other tests and the real job.
+        with tempfile.TemporaryDirectory(prefix='web-inspection-') as directory:
+            environment = dict(os.environ, BUILT_IMAGE=image, EXPECTED_SOURCE_REVISION=revision,
+                               CALLER_REPOSITORY=repository, SOURCE_DOCKERFILE=dockerfile,
+                               RUNNER_TEMP=directory, GITHUB_RUN_ID='1', GITHUB_RUN_ATTEMPT='1')
+            environment.pop('WEB_PRODUCER_CUSTODY', None)
+            environment.pop('WEB_PRODUCER_OUTER_DEADLINE', None)
+            result = subprocess.run([os.environ.get('PYTHON', 'python3'), '-B', '-'], input=gate_script(),
+                                    capture_output=True, text=True, env=environment, timeout=120)
+            receipt = Path(directory) / 'web-producer-custody-1-1.jsonl'
+            if expected == 'before-docker':
+                self.assertFalse(receipt.exists())
+            else:
+                self.assertTrue(receipt.is_file())
+                events = [json.loads(line) for line in receipt.read_text().splitlines()]
+                self.assert_inspection(events, expected)
+            return result
+
+    def assert_inspection(self, events, expected):
+        # A generic nonzero exit alone cannot show that a broken asset was inspected.
+        def command(phase, prefix, *, fails=False):
+            intent, started, terminal = events[:3]
+            del events[:3]
+            self.assertEqual(['invocation-intent', 'started', 'terminal'],
+                             [row['event'] for row in (intent, started, terminal)])
+            self.assertEqual({phase}, {row['phase'] for row in (intent, started, terminal)})
+            self.assertEqual(['docker', *prefix], intent['arguments'][:1 + len(prefix)])
+            self.assertEqual(started['cli'], terminal['cli'])
+            self.assertIsInstance(terminal['exitCode'], int)
+            if fails:
+                self.assertNotEqual(0, terminal['exitCode'])
+                self.assertEqual('unproved', terminal['daemonSettlement'])
+            else:
+                self.assertEqual(0, terminal['exitCode'])
+                self.assertEqual('command-completed', terminal['daemonSettlement'])
+
+        self.assertIn(expected, ('missing-image', 'revision', 'assets'))
+        command('observe', ['image', 'inspect'], fails=expected == 'missing-image')
+        if expected != 'missing-image':
+            command('observe', ['image', 'inspect'])
+        if expected == 'assets':
+            command('create', ['create'])
+            command('observe', ['container', 'inspect'])
+            command('export', ['container', 'export'])
+            self.assertEqual([('archive-cleanup', 'invoked'), ('archive-cleanup', 'settled')],
+                             [(row['phase'], row['event']) for row in events[:2]])
+            self.assertEqual(events[0]['archive'], events[1]['archive'])
+            del events[:2]
+            command('observe', ['container', 'inspect'])
+            command('rm', ['container', 'rm'])
+            command('observe', ['info'])
+            command('observe', ['container', 'ls'])
+        self.assertEqual(0, len(events))
+
     def with_image(self, callback, broken=None, empty=False, label=REVISION, manifest=None, css=None):
         image = 'legacy-web-gate-fixture:' + uuid.uuid4().hex
         built = False
@@ -85,8 +134,8 @@ class WebImageTests(unittest.TestCase):
                 if built:
                     docker('image', 'rm', '--force', image)
 
-    def refused(self, image):
-        result = execute(image)
+    def refused(self, image, *, expected='assets'):
+        result = self.execute(image, expected=expected)
         self.assertEqual(2, result.returncode)
         self.assertNotIn('accepted', result.stdout)
         self.assertNotIn('Traceback', result.stderr)
@@ -94,7 +143,7 @@ class WebImageTests(unittest.TestCase):
 
     def test_complete_actual_image_accepts_manifest_fonts_and_revision(self):
         def accepted(image):
-            result = execute(image)
+            result = self.execute(image)
             self.assertEqual(0, result.returncode, result.stderr)
             receipt = json.loads(result.stdout)
             self.assertEqual('accepted', receipt['status'])
@@ -128,7 +177,7 @@ class WebImageTests(unittest.TestCase):
     def test_missing_mismatched_and_abbreviated_revision_labels_refused(self):
         for label in (None, 'b' * 40, REVISION[:7]):
             with self.subTest(label=label):
-                self.with_image(self.refused, label=label)
+                self.with_image(lambda image: self.refused(image, expected='revision'), label=label)
 
     def test_font_family_omission_and_remote_reference_refused(self):
         for css in ('body{color:black}', '@font-face{src:url(https://example.invalid/private.woff2)}',
@@ -137,15 +186,15 @@ class WebImageTests(unittest.TestCase):
                 self.with_image(self.refused, css=css)
 
     def test_unavailable_image_fails_closed(self):
-        self.refused('sha256:' + '0' * 64)
+        self.refused('sha256:' + '0' * 64, expected='missing-image')
 
     def test_invalid_expected_revision_and_unknown_dockerfile_refused(self):
         for revision in ('', 'A' * 40, REVISION[:7]):
-            self.assertEqual(2, execute('sha256:' + '0' * 64, revision=revision).returncode)
-        self.assertEqual(2, execute('sha256:' + '0' * 64, dockerfile='other/Dockerfile').returncode)
+            self.assertEqual(2, self.execute('sha256:' + '0' * 64, expected='before-docker', revision=revision).returncode)
+        self.assertEqual(2, self.execute('sha256:' + '0' * 64, expected='before-docker', dockerfile='other/Dockerfile').returncode)
 
     def test_other_service_does_not_acquire_web_requirement(self):
-        result = execute('sha256:' + '0' * 64, repository='MALIEV-Co-Ltd/Legacy.Maliev.FileService')
+        result = self.execute('sha256:' + '0' * 64, expected='before-docker', repository='MALIEV-Co-Ltd/Legacy.Maliev.FileService')
         self.assertEqual(0, result.returncode)
         self.assertEqual({'status': 'not-applicable'}, json.loads(result.stdout))
 
